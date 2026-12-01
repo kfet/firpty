@@ -35,6 +35,9 @@ type PTYProcess interface {
 	// everything the child spawned is signalled too. A group that is
 	// already gone is not an error.
 	SignalGroup(sig syscall.Signal) error
+	// Signal sends sig to the child alone. A child that is already gone is
+	// not an error.
+	Signal(sig syscall.Signal) error
 	// Wait blocks until the child process exits and returns its error.
 	Wait() error
 }
@@ -80,11 +83,12 @@ type Manager struct {
 	sessions map[string]*Session // "session:window" -> Session
 	groups   map[string][]string // session -> ordered list of window names
 
-	starter    Starter
-	clock      Clock
-	tickEvery  time.Duration
-	killGrace  time.Duration
-	drainGrace time.Duration
+	starter     Starter
+	clock       Clock
+	tickEvery   time.Duration
+	killGrace   time.Duration
+	drainGrace  time.Duration
+	leaderGrace time.Duration
 }
 
 // ManagerOption customises a Manager (used by tests).
@@ -113,16 +117,24 @@ func WithDrainGrace(d time.Duration) ManagerOption {
 	return func(m *Manager) { m.drainGrace = d }
 }
 
+// WithLeaderGrace overrides how long the window's own program gets to exit
+// after a SIGHUP sent to it alone, before the rest of its group is hung up
+// too (default: 10s).
+func WithLeaderGrace(d time.Duration) ManagerOption {
+	return func(m *Manager) { m.leaderGrace = d }
+}
+
 // NewManager creates a Manager with default real-PTY backend.
 func NewManager(opts ...ManagerOption) *Manager {
 	m := &Manager{
-		sessions:   make(map[string]*Session),
-		groups:     make(map[string][]string),
-		starter:    defaultStarter,
-		clock:      realClock{},
-		tickEvery:  200 * time.Millisecond,
-		killGrace:  2 * time.Second,
-		drainGrace: 5 * time.Second,
+		sessions:    make(map[string]*Session),
+		groups:      make(map[string][]string),
+		starter:     defaultStarter,
+		clock:       realClock{},
+		tickEvery:   200 * time.Millisecond,
+		killGrace:   2 * time.Second,
+		drainGrace:  5 * time.Second,
+		leaderGrace: 10 * time.Second,
 	}
 	for _, o := range opts {
 		o(m)
@@ -329,18 +341,21 @@ func (m *Manager) KillWindow(session, window string) error {
 	return m.teardown(s)
 }
 
-// teardown ends a window: SIGHUP to the whole process group, SIGKILL after
-// killGrace, and only then the master is closed.
+// teardown ends a window in three steps: SIGHUP to the window's program
+// alone, then SIGHUP to its whole process group, then SIGKILL to the group.
 //
-// The group, not the process. Everything the window's program started — a
-// language server, a build, a shell command — inherited its process group,
-// and signalling only the leader leaves them running with their terminal
-// torn out from under them. That is what this function used to do.
+// The program first, and alone. A program that cleans up on hangup — a
+// coding agent recording that its session ended, an editor saving state —
+// often needs its own helpers (extensions, servers) alive while it does so.
+// A hangup to the whole group kills those helpers at the same instant and
+// the cleanup fails. So the program gets leaderGrace to exit on its own and
+// take its helpers down in order.
 //
-// SIGHUP before SIGKILL because a hangup is the signal a program attached to
-// a terminal expects when its terminal goes away, and interactive tools
-// (shells, editors, coding agents) flush their own state on it. SIGKILL is
-// the fallback for the ones that ignore it, not the opening move.
+// Then the group, because everything the program started inherited it, and
+// signalling only the leader would leave a language server or a build
+// running with its terminal torn out from under it. SIGHUP before SIGKILL
+// because a hangup is what a program attached to a terminal expects; SIGKILL
+// is the fallback for the ones that ignore it.
 //
 // The master is closed last: until then the pump is still copying whatever
 // the program said on its way out into the screen, and that is exactly the
@@ -348,6 +363,12 @@ func (m *Manager) KillWindow(session, window string) error {
 func (m *Manager) teardown(s *Session) error {
 	var err error
 	s.tornDown.Do(func() {
+		if !s.exitedNow() {
+			if serr := s.proc.Signal(syscall.SIGHUP); serr != nil {
+				err = fmt.Errorf("SIGHUP %s: %w", s.Name, serr)
+			}
+			m.waitSettled(s, m.leaderGrace)
+		}
 		if !s.gone() {
 			if serr := s.proc.SignalGroup(syscall.SIGHUP); serr != nil {
 				err = fmt.Errorf("SIGHUP %s: %w", s.Name, serr)
@@ -384,6 +405,16 @@ func (m *Manager) teardown(s *Session) error {
 // NOT stopped means something else is still on that terminal and must be
 // signalled; skipping it there deadlocks, because nothing then kills the
 // survivor, so the master never reaches EOF, so the drain wait never ends.
+// exitedNow reports whether the child has been reaped.
+func (s *Session) exitedNow() bool {
+	select {
+	case <-s.exited:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Session) gone() bool {
 	select {
 	case <-s.exited:

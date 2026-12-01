@@ -39,6 +39,17 @@ func (r *realPTYProcess) SignalGroup(sig syscall.Signal) error {
 	return interpretKill(syscall.Kill(-r.cmd.Process.Pid, sig))
 }
 
+// Signal sends sig to the child alone, not its group.
+func (r *realPTYProcess) Signal(sig syscall.Signal) error {
+	if r.cmd == nil || r.cmd.Process == nil {
+		return nil
+	}
+	if err := r.cmd.Process.Signal(sig); err != nil && err != os.ErrProcessDone {
+		return interpretKill(err)
+	}
+	return nil
+}
+
 func (r *realPTYProcess) Wait() error {
 	if r.cmd == nil {
 		return nil

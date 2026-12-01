@@ -23,6 +23,8 @@ type fakeProc struct {
 	mu      sync.Mutex
 	written []byte
 	signals []syscall.Signal
+	// leaderSignals records signals sent to the child alone.
+	leaderSignals []syscall.Signal
 
 	writeErr  error // returned by Write if non-nil
 	signalErr error // returned by SignalGroup if non-nil
@@ -86,6 +88,26 @@ func (f *fakeProc) SignalGroup(sig syscall.Signal) error {
 	return nil
 }
 
+func (f *fakeProc) Signal(sig syscall.Signal) error {
+	f.mu.Lock()
+	f.leaderSignals = append(f.leaderSignals, sig)
+	err := f.signalErr
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if f.ignoreHUP.Load() {
+		return nil
+	}
+	// The leader exits; whatever it started still holds the terminal
+	// until the group is signalled, unless there is nothing else.
+	f.exitLeader()
+	if !f.survivor.Load() {
+		f.releaseTerminal()
+	}
+	return nil
+}
+
 func (f *fakeProc) Wait() error {
 	<-f.exited
 	return f.waitErr
@@ -143,6 +165,12 @@ func (f *fakeProc) sent() []syscall.Signal {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]syscall.Signal(nil), f.signals...)
+}
+
+func (f *fakeProc) leaderSent() []syscall.Signal {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]syscall.Signal(nil), f.leaderSignals...)
 }
 
 // --- starter helpers ----------------------------------------------------

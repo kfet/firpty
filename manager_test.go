@@ -14,7 +14,7 @@ func newTestManager(t *testing.T) (*Manager, func() []*fakeProc, func(error), *f
 	starter, get, setFail := recordingStarter()
 	clk := newFakeClock()
 	m := NewManager(WithStarter(starter), WithClock(clk), WithTickInterval(time.Millisecond),
-		WithKillGrace(50*time.Millisecond), WithDrainGrace(100*time.Millisecond))
+		WithKillGrace(50*time.Millisecond), WithDrainGrace(100*time.Millisecond), WithLeaderGrace(50*time.Millisecond))
 	return m, get, setFail, clk
 }
 
@@ -335,15 +335,37 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// The ordinary path: a hangup is enough, and it goes to the GROUP.
-func TestKillWindow_SignalsTheGroupWithSIGHUPFirst(t *testing.T) {
+// The ordinary path: a hangup to the program ALONE is enough. Its group is
+// never signalled, so helpers it needs for its own cleanup (a coding agent's
+// extensions recording that its session ended) are still alive while it
+// cleans up.
+func TestKillWindow_HangsUpTheProgramAloneFirst(t *testing.T) {
 	m, get, _, _ := newTestManager(t)
 	_, _ = m.New("p", "w")
 	if err := m.KillWindow("p", "w"); err != nil {
 		t.Fatal(err)
 	}
-	if got := get()[0].sent(); len(got) != 1 || got[0] != syscall.SIGHUP {
-		t.Fatalf("signals = %v, want [SIGHUP]", got)
+	f := get()[0]
+	if got := f.leaderSent(); len(got) != 1 || got[0] != syscall.SIGHUP {
+		t.Fatalf("leader signals = %v, want [SIGHUP]", got)
+	}
+	if got := f.sent(); len(got) != 0 {
+		t.Fatalf("group signalled although the program exited: %v", got)
+	}
+}
+
+// The program exits on its hangup but something it started keeps the
+// terminal: the group is hung up next (and killed if that is not enough).
+func TestKillWindow_HangsUpTheGroupWhenChildrenOutliveTheProgram(t *testing.T) {
+	m, get, _, _ := newTestManager(t)
+	_, _ = m.New("p", "w")
+	f := get()[0]
+	f.survivor.Store(true)
+	if err := m.KillWindow("p", "w"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.sent(); len(got) == 0 || got[0] != syscall.SIGHUP {
+		t.Fatalf("group signals = %v, want SIGHUP first", got)
 	}
 }
 
@@ -478,7 +500,7 @@ func TestKillWindow_IsIdempotent(t *testing.T) {
 	if err := m.teardown(s); err != nil {
 		t.Fatal(err)
 	}
-	if got := get()[0].sent(); len(got) != 1 {
+	if got := get()[0].leaderSent(); len(got) != 1 {
 		t.Fatalf("teardown ran twice: %v", got)
 	}
 }

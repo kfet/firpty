@@ -4,6 +4,12 @@ All notable changes to firpty.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
+### Changed
+- **Teardown hangs up the program alone first.** `KillWindow`/`Kill` now send SIGHUP to the window's own program only, and give it `WithLeaderGrace` (default 10s) to exit. Only then is the process group hung up, and SIGKILLed after `WithKillGrace` if that is not enough. Before, the group got SIGHUP at once, which killed a program's helpers (e.g. a coding agent's extensions) in the middle of its own clean shutdown.
+- `PTYProcess` gains `Signal(sig)` (the child alone).
+
 ## [0.2.0] - 2026-08-30
 
 ### Fixed
