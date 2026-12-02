@@ -18,7 +18,23 @@ type Screen struct {
 
 	scrollback []string
 	maxScroll  int
+
+	// pend holds the tail of an escape sequence split across Write calls.
+	pend []byte
+	// osc holds the bodies of recorded OSC 7577 sequences, oldest first.
+	osc []string
 }
+
+// MaxOSC bounds how many OSC 7577 bodies a Screen keeps (oldest dropped).
+const MaxOSC = 64
+
+// maxPend bounds a buffered incomplete escape sequence; beyond it the
+// sequence is dropped, as before split handling existed.
+const maxPend = 64 << 10
+
+// osc7577Prefix is the OSC number of the Program Resume Protocol.
+const osc7577Prefix = "7577;"
+
 
 // NewScreen creates a screen with the given dimensions.
 func NewScreen(rows, cols int) *Screen {
@@ -50,12 +66,23 @@ func (s *Screen) Write(p []byte) (int, error) {
 	defer s.mu.Unlock()
 
 	n := len(p)
+	if len(s.pend) > 0 {
+		p = append(s.pend, p...)
+		s.pend = nil
+	}
 	i := 0
-	for i < n {
+	for i < len(p) {
 		b := p[i]
 		switch {
 		case b == 0x1b:
-			i = s.handleEscape(p, i)
+			next, ok := s.handleEscape(p, i)
+			if !ok {
+				if len(p)-i <= maxPend {
+					s.pend = append([]byte(nil), p[i:]...)
+				}
+				return n, nil
+			}
+			i = next
 		case b == '\n':
 			s.linefeed()
 			i++
@@ -115,42 +142,76 @@ func (s *Screen) linefeed() {
 	}
 }
 
-func (s *Screen) handleEscape(p []byte, i int) int {
+// handleEscape consumes the escape sequence at p[i]. ok is false when the
+// sequence is incomplete (it continues in a later Write).
+func (s *Screen) handleEscape(p []byte, i int) (next int, ok bool) {
 	if i+1 >= len(p) {
-		return i + 1
+		return i, false
 	}
 	switch p[i+1] {
 	case '[':
 		return s.handleCSI(p, i+2)
 	case ']':
-		j := i + 2
-		for j < len(p) {
+		for j := i + 2; j < len(p); j++ {
 			if p[j] == '\a' {
-				return j + 1
+				s.recordOSC(p[i+2 : j])
+				return j + 1, true
 			}
-			if p[j] == 0x1b && j+1 < len(p) && p[j+1] == '\\' {
-				return j + 2
+			if p[j] == 0x1b {
+				if j+1 >= len(p) {
+					return i, false
+				}
+				if p[j+1] == '\\' {
+					s.recordOSC(p[i+2 : j])
+					return j + 2, true
+				}
 			}
-			j++
 		}
-		return j
+		return i, false
 	case '(', ')':
 		if i+2 < len(p) {
-			return i + 3
+			return i + 3, true
 		}
-		return i + 2
+		return i, false
 	default:
-		return i + 2
+		return i + 2, true
 	}
 }
 
-func (s *Screen) handleCSI(p []byte, start int) int {
+// recordOSC keeps the body of an OSC 7577 sequence; other OSCs are dropped.
+func (s *Screen) recordOSC(body []byte) {
+	if !strings.HasPrefix(string(body), osc7577Prefix) {
+		return
+	}
+	s.osc = append(s.osc, string(body))
+	if len(s.osc) > MaxOSC {
+		s.osc = s.osc[len(s.osc)-MaxOSC:]
+	}
+}
+
+// OSC returns the recorded OSC 7577 bodies (e.g. "7577;..."), oldest first.
+func (s *Screen) OSC() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string{}, s.osc...)
+}
+
+// TakeOSC returns the recorded OSC 7577 bodies and forgets them, atomically.
+func (s *Screen) TakeOSC() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.osc
+	s.osc = nil
+	return append([]string{}, out...)
+}
+
+func (s *Screen) handleCSI(p []byte, start int) (int, bool) {
 	j := start
 	for j < len(p) && ((p[j] >= '0' && p[j] <= '9') || p[j] == ';' || p[j] == '?') {
 		j++
 	}
 	if j >= len(p) {
-		return j
+		return 0, false
 	}
 	params := parseCSIParams(string(p[start:j]))
 	final := p[j]
@@ -219,7 +280,7 @@ func (s *Screen) handleCSI(p []byte, start int) int {
 			}
 		}
 	}
-	return j + 1
+	return j + 1, true
 }
 
 func (s *Screen) clearRange(r1, c1, r2, c2 int) {

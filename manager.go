@@ -248,6 +248,19 @@ func (m *Manager) Capture(target string, lines int) (string, error) {
 	return s.screen.Capture(lines), nil
 }
 
+// OSC returns the OSC 7577 bodies recorded from the target window, oldest
+// first. If clear is set they are forgotten after being read.
+func (m *Manager) OSC(target string, clear bool) ([]string, error) {
+	s, err := m.get(target)
+	if err != nil {
+		return nil, err
+	}
+	if clear {
+		return s.screen.TakeOSC(), nil
+	}
+	return s.screen.OSC(), nil
+}
+
 // Wait polls the target's screen for a regex match, returning nil on match,
 // a timeout error on deadline, or an error if the process exits without a
 // match.

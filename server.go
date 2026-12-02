@@ -175,6 +175,18 @@ func (s *Server) dispatch(req Request) Response {
 		}
 		return okResp(map[string]string{"output": out})
 
+	case "osc":
+		var p struct {
+			Target string `json:"target"`
+			Clear  bool   `json:"clear"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		out, err := s.mgr.OSC(p.Target, p.Clear)
+		if err != nil {
+			return errResp(err)
+		}
+		return okResp(out)
+
 	case "wait":
 		var p struct {
 			Target  string `json:"target"`

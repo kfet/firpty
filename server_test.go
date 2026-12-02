@@ -180,6 +180,7 @@ func TestServer_DispatchErrorBranches(t *testing.T) {
 		{"send", map[string]string{"target": "nope", "text": "x"}}, // no such
 		{"send_raw", map[string]string{"target": "nope", "data": ""}},
 		{"capture", map[string]any{"target": "nope", "lines": 5}},
+		{"osc", map[string]any{"target": "nope"}},
 		{"wait", map[string]any{"target": "nope", "pattern": ".", "timeout": 1}},
 		{"kill", map[string]string{"session": "nope"}},
 		{"kill_window", map[string]string{"session": "nope", "window": "x"}},
@@ -491,4 +492,27 @@ func mustOK(t *testing.T, resp *Response, err error) *Response {
 		t.Fatalf("response err: %s", resp.Error)
 	}
 	return resp
+}
+
+func TestServer_OSC(t *testing.T) {
+	cli, _, get, _ := withTestServer(t)
+	doCall(t, cli, "new", map[string]string{"session": "p", "window": "w"})
+	get()[0].emit("a\x1b]7577;tok;1\x07b\x1b]0;title\x07\x1b]7577;tok;2\x1b\\")
+	var items []string
+	deadline := time.Now().Add(2 * time.Second)
+	for len(items) < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+		_ = json.Unmarshal(doCall(t, cli, "osc", map[string]any{"target": "p:w"}).Result, &items)
+	}
+	if len(items) != 2 || items[0] != "7577;tok;1" || items[1] != "7577;tok;2" {
+		t.Fatalf("osc %q", items)
+	}
+	_ = json.Unmarshal(doCall(t, cli, "osc", map[string]any{"target": "p:w", "clear": true}).Result, &items)
+	if len(items) != 2 {
+		t.Fatalf("clear read %q", items)
+	}
+	_ = json.Unmarshal(doCall(t, cli, "osc", map[string]any{"target": "p:w"}).Result, &items)
+	if len(items) != 0 {
+		t.Fatalf("after clear %q", items)
+	}
 }

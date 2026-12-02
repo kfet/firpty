@@ -4,6 +4,12 @@ All notable changes to firpty.
 
 ## [Unreleased]
 
+### Added
+- **OSC 7577 capture.** `Screen` records the bodies of OSC 7577 (Program Resume Protocol) sequences — BEL or ST terminated — keeping the last 64 (`Screen.OSC`, `Screen.TakeOSC`, `Manager.OSC`). New server method `osc` and CLI verb `firpty osc TARGET [--clear]`. Extra env for a window goes inline in its command (`firpty win s w 'OSC7577_TOKEN=x prog'`).
+
+### Fixed
+- Escape sequences split across PTY reads are now buffered and completed on the next read, instead of being half-parsed (a split sequence used to leak its tail onto the grid).
+
 ## [0.3.0] - 2026-12-01
 
 ### Changed

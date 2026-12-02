@@ -23,7 +23,7 @@ func main() {
 func run(args []string, stdout, stderr *os.File) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "usage: firpty <command> [args...]")
-		fmt.Fprintln(stderr, "commands: serve, new, win, send, sendraw, capture, wait, list, kill, killwin, alive, shutdown, version")
+		fmt.Fprintln(stderr, "commands: serve, new, win, send, sendraw, capture, osc, wait, list, kill, killwin, alive, shutdown, version")
 		return 1
 	}
 
@@ -109,6 +109,27 @@ func runClient(client *firpty.Client, cmd string, args []string, stdout, stderr 
 		}
 		_ = json.Unmarshal(resp.Result, &result)
 		fmt.Fprint(stdout, result.Output)
+		return 0
+
+	case "osc":
+		if !need(args, 1, "firpty osc TARGET [--clear]", stderr) {
+			return 1
+		}
+		clear := len(args) > 1 && args[1] == "--clear"
+		resp, err := client.Call("osc", map[string]any{"target": args[0], "clear": clear})
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		if resp.Error != "" {
+			fmt.Fprintf(stderr, "error: %s\n", resp.Error)
+			return 1
+		}
+		var items []string
+		_ = json.Unmarshal(resp.Result, &items)
+		for _, it := range items {
+			fmt.Fprintln(stdout, it)
+		}
 		return 0
 
 	case "wait":
